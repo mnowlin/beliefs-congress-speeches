@@ -24,6 +24,22 @@ Connected to the Policy Learning in Congress wiki (`../00-policy-learning-congre
 
 ## Session History
 
+### Session 6 — 2026-12-08 (Beliefs and headline votes; parked)
+
+Exploratory analysis of whether coded beliefs explain votes beyond party. **Set aside for now by the user**; not in the manuscript.
+
+- Copied `member_votes_climate.csv`, `bill_rollcalls.csv`, `climate_bills.csv`, and the README from `03-data/climate-bills` into `data/climate-bills/` (copied, not moved: the policy-learning project also uses that corpus).
+- New `scripts/votes_merge.R` → `output/votes/headline_votes.csv` (3,083 member votes; Yea/Nay only; independents with Democrats). **11 headline roll calls**, the final vote per chamber on each bill: ACES (House 475), ARRA (House 69, Senate 64 conference reports), IIJA (Senate 314, House 368), IRA (Senate 853, House 867), methane-fee CRA H.J.Res. 35 (House 51, Senate 97), OBBB (House 189, Senate 372). Pro-climate = Yea except the CRA and OBBB. Left out: H.J.Res. 61 (tire-manufacturing NESHAP, not climate) and H.J.Res. 210/213 (2026, after the window). Defection = against own caucus majority.
+- **Opposed as too weak** (decided by the user): `vote_reason = "too_weak"` for Kucinich, Stark, and DeFazio (ACES) and Pressley (IIJA, borderline: opposed infrastructure without the BBB package). Identified from coded speeches (bill_stance, memos, text) of all coded Democrats voting against a pro-climate bill, not from belief scores; evidence speech IDs in the script. DeFazio's and Taylor's ARRA nays kept as cast (no coded speech on ARRA). Main models drop these votes; robustness recodes them as pro-climate or keeps them as cast.
+- Voteview discrepancy: ACES roll-call total says 219 yeas, but the party breakdown and member records give 220 (212 D + 8 R). Not fixed; upstream.
+- `analysis.R`, new "Beliefs and votes" section:
+  - **Polarity key** per concept (+1/−1/0). DC2, DC3, DC4 set to 0 after a party check (both parties agree 92–100%: shared values used on both sides); DC6, PC11, SC8, SC9, SC10 have no a priori direction. Directional deep core = DC1, DC5 only.
+  - **Tier indices** (member × debate mean signed position: DC, PC, SC, DC+PC) and **IRT**: 2PL (`mirt`) on DC+PC binary pro/anti responses, concepts with ≥ 20 responses, pooled across debates, MAP with priors (slopes lognormal(0, 0.5), intercepts normal(0, 2)); without priors slopes ran to ~85 (perfect party split). All-tier IRT as robustness.
+  - **Models**: logit, roll call × party FE, SEs clustered by member, compared with the FE-only model on the same sample (LR test, AUC). Robustness: prior-Congress Nokken-Poole dim 1 (from `HSall_members`), all-tier IRT, too-weak recodes, party-specific slopes, pre-vote speeches only.
+  - Results (main): IRT 3.08 (SE 0.70), DC+PC index 1.88 (0.35), PC 1.84 (0.34), SC 2.21 (0.38); DC index n.s. (46 members). 21 coded defections on 6 roll calls with within-party variation; AUC 0.973 → 0.985. Holds with prior Nokken-Poole (2.50, SE 0.75) and within each party (D 2.59, R 3.99). Pre-vote version has 2 defections: not estimable (main spec uses all window speeches because the ARRA and IIJA Senate votes predate the windows).
+  - Defectors: ACES Blue Dogs at the bottom of their party on the IRT scale; IIJA Senate Republican yeas not distinguished by beliefs (infrastructure vote). The scales code rejecting a bill's instruments as anti-climate, so "too weak" opponents (Stark, Pressley) score low.
+- Added `fixest` and `mirt` to renv; lockfile snapshotted. Rendered HTML, PDF, DOCX.
+
 ### Session 5 — 2026-11-20 (Draft Results section)
 
 - **Results section drafted** in the qmd (Claude draft, following the nowlin style profile; user to revise): overview, belief positions, uncertainty (hedging and within-party dispersion), information sources, comparing the debates, and the climate/energy-focus robustness check. All numbers are inline R. An HTML comment at the top of the section notes that the results use the LLM codes as coded (review lists not applied; no LLM–human agreement yet).

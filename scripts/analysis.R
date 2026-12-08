@@ -461,3 +461,281 @@ plot_positions <- function(min_speeches = 5) {
   legend("bottom", legend = c("Democrats", "Republicans"), pch = pchs,
          col = cols, bty = "n", cex = 0.9, horiz = TRUE)
 }
+
+# --- Beliefs and votes --------------------------------------------------------
+# Relates members' coded beliefs in a debate to their votes on that debate's
+# headline roll calls (output/votes/headline_votes.csv, built by
+# scripts/votes_merge.R). Unit: member x headline roll call. The question is
+# whether beliefs explain votes beyond party, so every model holds roll call x
+# party fixed effects; roll calls on which a party voted as one bloc carry no
+# information and drop out.
+
+# Concept polarity: +1 if agreeing is the pro-climate-action position, -1 if
+# it is the anti position, 0 if the concept has no clear direction (excluded
+# from the indices and the IRT model). Set a priori, then checked against the
+# share of each party's members agreeing. Three deep-core values are invoked
+# by both sides and set to 0: DC2 (fair burdens; D 100%, R 92% agree), DC3
+# (future generations; both 100%), and DC4 (fiscal restraint, coded on either
+# side of a bill; D 94%, R 99%). DC6, PC11, SC8, SC9, and SC10 have no
+# a priori direction.
+polarity <- c(
+  DC1 = -1, DC2 = 0, DC3 = 0, DC4 = 0, DC5 = -1, DC6 = 0,
+  PC1 = 1, PC2 = 1, PC3 = 1, PC4 = -1, PC5 = 1, PC6 = -1, PC7 = 1, PC8 = 1,
+  PC9 = -1, PC10 = 1, PC11 = 0, PC12 = -1,
+  SC1 = 1, SC2 = 1, SC3 = 1, SC4 = 1, SC5 = 1, SC6 = 1, SC7 = -1, SC8 = 0,
+  SC9 = 0, SC10 = 0, SC11 = 1, SC12 = 1, SC13 = 1)
+stopifnot(setequal(names(polarity), concept_ids))
+
+# member_beliefs(): member x debate belief measures from a set of
+# speech_concept rows.
+#   position on a concept = mean of the member's speech-level positions
+#   dc/pc/sc_index = mean polarity-signed position on the tier's directional
+#     concepts the member addressed (-2 to +2; NA if none)
+#   n_speeches, n_concepts = coded speeches and concepts behind the measures
+member_beliefs <- function(sc) {
+  key <- paste(sc$bioGuideId, sc$window, sc$concept_id, sep = "\r")
+  mc <- data.frame(
+    bioGuideId = tapply(sc$bioGuideId, key, `[`, 1),
+    window     = tapply(as.character(sc$window), key, `[`, 1),
+    concept_id = tapply(as.character(sc$concept_id), key, `[`, 1),
+    position   = tapply(sc$position, key, mean),
+    stringsAsFactors = FALSE)
+  mc$signed <- mc$position * polarity[mc$concept_id]
+  mc$signed[polarity[mc$concept_id] == 0] <- NA
+  mc$tier <- tolower(substr(mc$concept_id, 1, 2))
+  mkey <- paste(mc$bioGuideId, mc$window, sep = "\r")
+  out <- data.frame(
+    bioGuideId = tapply(mc$bioGuideId, mkey, `[`, 1),
+    window     = tapply(mc$window, mkey, `[`, 1),
+    n_concepts = tapply(mc$concept_id, mkey, length),
+    stringsAsFactors = FALSE)
+  for (t in c("dc", "pc", "sc")) {
+    idx <- tapply(mc$signed[mc$tier == t], mkey[mc$tier == t], mean, na.rm = TRUE)
+    out[[paste0(t, "_index")]] <- as.numeric(idx[rownames(out)])
+  }
+  out$dcpc_index <- as.numeric(tapply(
+    mc$signed[mc$tier != "sc"], mkey[mc$tier != "sc"], mean, na.rm = TRUE)[rownames(out)])
+  for (v in grep("_index$", names(out))) out[[v]][is.nan(out[[v]])] <- NA
+  attr(out, "member_concept") <- mc
+  rownames(out) <- NULL
+  out
+}
+
+sc_votes <- speech_concept
+sc_votes$window <- as.character(sc_votes$window)
+mb <- member_beliefs(sc_votes)
+mb_concepts <- attr(mb, "member_concept")
+
+# IRT scaling: two-parameter logistic model (mirt) on member x debate
+# responses to the directional deep-core and policy-core concepts. Response =
+# 1 if the member's mean position on the concept is on the pro-climate-action
+# side (the sign of position x polarity), 0 if on the other side; missing if
+# not addressed or exactly balanced. Concepts with fewer than irt_min
+# responses are dropped. Most members address only a few concepts, so the
+# model is fit by MAP with weak priors (slopes lognormal(0, 0.5), intercepts
+# normal(0, 2)); without them the slopes run off toward a perfect party
+# split. One model pooled across the three debates (one scale); EAP scores,
+# higher = more pro-climate-action. Secondary-tier concepts are left out
+# because they are closest to the provisions of the bills being voted on; a
+# version with all tiers is a robustness check.
+irt_min <- 20
+irt_matrix <- function(mc, tiers, items = NULL) {
+  mc <- mc[mc$tier %in% tiers & !is.na(mc$signed) & mc$signed != 0, ]
+  rows <- sort(unique(paste(mc$bioGuideId, mc$window, sep = "\r")))
+  m <- matrix(NA_integer_, length(rows), length(concept_ids),
+              dimnames = list(rows, concept_ids))
+  m[cbind(paste(mc$bioGuideId, mc$window, sep = "\r"), mc$concept_id)] <-
+    as.integer(mc$signed > 0)
+  if (is.null(items)) {
+    items <- concept_ids[colSums(!is.na(m)) >= irt_min &
+      apply(m, 2, function(x) length(unique(na.omit(x))) == 2)]
+  }
+  m <- m[, items, drop = FALSE]
+  m[rowSums(!is.na(m)) > 0, , drop = FALSE]
+}
+fit_irt <- function(m) {
+  df <- as.data.frame(m)
+  sv <- mirt::mirt(df, 1, itemtype = "2PL", pars = "values")
+  pri <- list(c(sv$parnum[sv$name == "a1"], "lnorm", 0, 0.5),
+              c(sv$parnum[sv$name == "d"], "norm", 0, 2))
+  # mirt's end-of-run check warns that the observed log-likelihood "may still
+  # be increasing" when it moves in the third decimal (EM with priors does
+  # not maximize it); convergence is checked explicitly instead.
+  fit <- withCallingHandlers(
+    mirt::mirt(df, 1, itemtype = "2PL", parprior = pri, verbose = FALSE,
+               technical = list(NCYCLES = 10000)),
+    warning = function(w)
+      if (grepl("may still be increasing", conditionMessage(w)))
+        invokeRestart("muffleWarning"))
+  stopifnot(mirt::extract.mirt(fit, "converged"))
+  sc <- mirt::fscores(fit, method = "EAP", full.scores.SE = TRUE)
+  list(fit = fit, items = colnames(m),
+       scores = data.frame(key = rownames(m), theta = sc[, 1],
+                           theta_se = sc[, 2], stringsAsFactors = FALSE))
+}
+irt_m     <- irt_matrix(mb_concepts, c("dc", "pc"))
+irt       <- fit_irt(irt_m)
+irt_all_m <- irt_matrix(mb_concepts, c("dc", "pc", "sc"))
+irt_all   <- fit_irt(irt_all_m)
+irt_items <- data.frame(
+  concept_id = colnames(irt_m),
+  n = colSums(!is.na(irt_m)),
+  share_pro = colMeans(irt_m, na.rm = TRUE),
+  discrimination = mirt::coef(irt$fit, simplify = TRUE)$items[, "a1"],
+  row.names = NULL)
+
+mb$key <- paste(mb$bioGuideId, mb$window, sep = "\r")
+mb$theta     <- irt$scores$theta[match(mb$key, irt$scores$key)]
+mb$theta_se  <- irt$scores$theta_se[match(mb$key, irt$scores$key)]
+mb$theta_all <- irt_all$scores$theta[match(mb$key, irt_all$scores$key)]
+
+# --- Member x roll call data
+votes <- read.csv(file.path("output", "votes", "headline_votes.csv"),
+                  stringsAsFactors = FALSE)
+votes$coded <- paste(votes$bioguide_id, votes$window) %in%
+  paste(win_speeches$bioGuideId, win_speeches$window)
+votes$rc_party <- paste(votes$rollcall, votes$party_caucus)
+
+# Prior-Congress Nokken-Poole first dimension (estimated from votes in the
+# Congress before the debate, so it does not include the headline votes)
+hs <- read.csv(file.path(data_dir, "voteview-nominate", "raw",
+                         "HSall_members_2026-09-25.csv"), stringsAsFactors = FALSE)
+hs <- hs[hs$chamber %in% c("House", "Senate"), ]
+np_prior <- aggregate(nokken_poole_dim1 ~ icpsr + congress, data = hs, FUN = mean)
+votes$np_prior <- np_prior$nokken_poole_dim1[
+  match(paste(votes$icpsr, votes$congress - 1),
+        paste(np_prior$icpsr, np_prior$congress))]
+
+bel_cols <- c("n_concepts", "dc_index", "pc_index", "sc_index", "dcpc_index",
+              "theta", "theta_se", "theta_all")
+vb_all <- merge(votes[votes$coded, ], mb[, c("bioGuideId", "window", bel_cols)],
+                by.x = c("bioguide_id", "window"), by.y = c("bioGuideId", "window"),
+                all.x = TRUE)
+vb_all$dem <- as.integer(vb_all$party_caucus == "D")
+
+# Votes opposed as too weak (vote_reason = "too_weak"; see
+# scripts/votes_merge.R) are neither pro- nor anti-climate votes in the usual
+# sense. Main models drop them (vb). Robustness: count them as pro-climate
+# votes (vb_recode) or as cast (vb_all, i.e., as anti-climate defections).
+vb <- vb_all[vb_all$vote_reason != "too_weak", ]
+vb_recode <- vb_all
+tw <- vb_recode$vote_reason == "too_weak"
+vb_recode$pro_vote[tw] <- 1L
+vb_recode$defect[tw]   <- 0L
+
+# Pre-vote beliefs (robustness): measures rebuilt for each roll call from the
+# member's speeches in the debate window dated before the vote. IRT scores use
+# the item parameters of the main model.
+prevote_beliefs <- function(rc) {
+  d <- as.Date(votes$date[votes$rollcall == rc][1])
+  w <- votes$window[votes$rollcall == rc][1]
+  sc <- sc_votes[sc_votes$window == w &
+                 sc_votes$speech_id %in% win_speeches$speech_id[win_speeches$date < d], ]
+  if (nrow(sc) == 0) return(NULL)
+  b <- member_beliefs(sc)
+  m2 <- irt_matrix(attr(b, "member_concept"), c("dc", "pc"), items = irt$items)
+  b$theta <- NA_real_
+  if (nrow(m2) > 0) {
+    th <- mirt::fscores(irt$fit, method = "EAP",
+                        response.pattern = as.data.frame(m2))[, "F1"]
+    b$theta <- th[match(paste(b$bioGuideId, b$window, sep = "\r"), rownames(m2))]
+  }
+  b$rollcall <- rc
+  b[, c("bioGuideId", "rollcall", "pc_index", "dc_index", "dcpc_index", "theta")]
+}
+pre <- do.call(rbind, lapply(unique(votes$rollcall), prevote_beliefs))
+vb_pre <- merge(votes[votes$coded & votes$vote_reason != "too_weak", ], pre, by.x = c("bioguide_id", "rollcall"),
+                by.y = c("bioGuideId", "rollcall"))
+
+# --- Models
+# Logit of a pro-climate vote with roll call x party fixed effects and standard
+# errors clustered by member. Each belief model is compared with the fixed-
+# effects-only (party) model on the same observations.
+auc <- function(y, p) {
+  r <- rank(p); n1 <- sum(y == 1); n0 <- sum(y == 0)
+  (sum(r[y == 1]) - n1 * (n1 + 1) / 2) / (n1 * n0)
+}
+fit_belief <- function(d, x, controls = NULL) {
+  d <- d[complete.cases(d[, c("pro_vote", x, controls)]), ]
+  # keep roll call x party groups with variation in the outcome
+  v <- tapply(d$pro_vote, d$rc_party, function(y) length(unique(y)) > 1)
+  d <- d[d$rc_party %in% names(v)[v], ]
+  f1 <- as.formula(paste("pro_vote ~", paste(c(x, controls), collapse = " + "),
+                         "| rc_party"))
+  m1 <- fixest::feglm(f1, data = d, family = binomial, cluster = ~bioguide_id)
+  m0 <- if (is.null(controls)) {
+    fixest::feglm(pro_vote ~ 1 | rc_party, data = d, family = binomial)
+  } else {
+    fixest::feglm(as.formula(paste("pro_vote ~", paste(controls, collapse = " + "),
+                                   "| rc_party")),
+                  data = d, family = binomial, cluster = ~bioguide_id)
+  }
+  ll1 <- as.numeric(logLik(m1)); ll0 <- as.numeric(logLik(m0))
+  data.frame(
+    belief = x, controls = paste(controls, collapse = ", "),
+    estimate = coef(m1)[[x]], se = fixest::se(m1)[[x]],
+    p = fixest::pvalue(m1)[[x]],
+    n = nobs(m1), members = length(unique(d$bioguide_id)),
+    rollcalls = length(unique(d$rollcall)), defections = sum(d$defect),
+    lr = 2 * (ll1 - ll0), lr_p = pchisq(2 * (ll1 - ll0), 1, lower.tail = FALSE),
+    auc0 = auc(d$pro_vote, fitted(m0)), auc1 = auc(d$pro_vote, fitted(m1)),
+    stringsAsFactors = FALSE)
+}
+belief_vars <- c("theta", "dcpc_index", "dc_index", "pc_index", "sc_index")
+vote_models <- do.call(rbind, lapply(belief_vars, function(x) fit_belief(vb, x)))
+vote_models_np <- do.call(rbind, lapply(c("theta", "dcpc_index"), function(x)
+  fit_belief(vb, x, controls = "np_prior")))
+vote_models_all <- fit_belief(vb, "theta_all")
+# Votes opposed as too weak counted as pro-climate, or as cast
+vote_models_recode <- do.call(rbind, lapply(c("theta", "dcpc_index"), function(x)
+  fit_belief(vb_recode, x)))
+vote_models_ascast <- do.call(rbind, lapply(c("theta", "dcpc_index"), function(x)
+  fit_belief(vb_all, x)))
+vote_models_pre <- do.call(rbind, lapply(c("theta", "dcpc_index", "pc_index"),
+                                         function(x) fit_belief(vb_pre, x)))
+
+# Separate belief slopes by party (IRT score)
+vote_models_party <- local({
+  d <- vb[!is.na(vb$theta), ]
+  v <- tapply(d$pro_vote, d$rc_party, function(y) length(unique(y)) > 1)
+  d <- d[d$rc_party %in% names(v)[v], ]
+  d$theta_D <- d$theta * d$dem
+  d$theta_R <- d$theta * (1 - d$dem)
+  m <- fixest::feglm(pro_vote ~ theta_D + theta_R | rc_party, data = d,
+                     family = binomial, cluster = ~bioguide_id)
+  data.frame(term = names(coef(m)), estimate = coef(m), se = fixest::se(m),
+             p = fixest::pvalue(m),
+             defections = c(sum(d$defect[d$dem == 1]), sum(d$defect[d$dem == 0])),
+             row.names = NULL)
+})
+
+# Selection: defection on each headline roll call, coded vs. uncoded members
+vote_selection <- do.call(rbind, lapply(split(votes, list(votes$rollcall, votes$party_caucus), drop = TRUE),
+  function(d) data.frame(
+    window = d$window[1], bill = d$bill[1], vote_label = d$vote_label[1],
+    date = d$date[1], party = d$party_caucus[1],
+    n_coded = sum(d$coded), defect_coded = sum(d$defect[d$coded]),
+    too_weak_coded = sum(d$vote_reason[d$coded] == "too_weak"),
+    n_uncoded = sum(!d$coded), defect_uncoded = sum(d$defect[!d$coded]),
+    stringsAsFactors = FALSE)))
+vote_selection <- vote_selection[order(vote_selection$date, vote_selection$vote_label,
+                                       vote_selection$party), ]
+rownames(vote_selection) <- NULL
+
+# Defectors in the coded sample: belief scores against their party in the
+# debate (percentile of theta among the party's coded members in the debate)
+mb$party <- win_speeches$party[match(mb$bioGuideId, win_speeches$bioGuideId)]
+mb$theta_pctile <- ave(mb$theta, mb$window, mb$party, FUN = function(x)
+  ifelse(is.na(x), NA, rank(x, na.last = "keep") / sum(!is.na(x))))
+vote_defectors <- merge(vb_all[vb_all$defect == 1,
+                               c("window", "bill", "vote_label", "name",
+                                 "party_caucus", "state", "bioguide_id",
+                                 "vote", "vote_reason")],
+                        mb[, c("bioGuideId", "window", "n_concepts", "theta",
+                               "theta_pctile", "pc_index", "dc_index")],
+                        by.x = c("bioguide_id", "window"),
+                        by.y = c("bioGuideId", "window"), all.x = TRUE)
+vote_defectors <- vote_defectors[order(vote_defectors$window, vote_defectors$bill,
+                                       vote_defectors$party_caucus,
+                                       vote_defectors$theta), ]
+rownames(vote_defectors) <- NULL
