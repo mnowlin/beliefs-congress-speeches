@@ -85,18 +85,14 @@ coded_speeches   <- read.csv(file.path(coding_dir, "llm_speeches.csv"),
                              stringsAsFactors = FALSE)
 coded_statements <- read.csv(file.path(coding_dir, "llm_statements.csv"),
                              stringsAsFactors = FALSE)
-coded_sources    <- read.csv(file.path(coding_dir, "llm_sources.csv"),
-                             stringsAsFactors = FALSE)
 
 win_speeches   <- coded_speeches[coded_speeches$set == "window", ]
 win_statements <- coded_statements[coded_statements$set == "window", ]
-win_sources    <- coded_sources[coded_sources$set == "window", ]
 win_speeches$window <- factor(win_speeches$window, levels = windows$window)
 
 n_coded          <- nrow(win_speeches)
 n_coded_members  <- length(unique(win_speeches$bioGuideId))
 n_statements     <- nrow(win_statements)
-n_sources        <- nrow(win_sources)
 n_no_statement   <- sum(win_speeches$n_statements == 0)
 n_batches        <- length(unique(win_speeches$coding_batch))
 n_validation     <- sum(coded_speeches$set == "validation")
@@ -153,9 +149,8 @@ n_tier     <- table(tab_concepts$Tier)
 fmt <- function(x) format(x, big.mark = ",")
 
 # --- Analysis matrices -------------------------------------------------------
-# Built from the LLM codes for the window sample. The review lists in
-# output/coding/review/ are not yet applied, so source types (above all
-# `science`) are as coded.
+# Built from the LLM codes for the window sample. Information sources are
+# coded (output/coding/llm_sources.csv) but not analyzed in this paper.
 #
 # speech_concept: one row per speech and concept the speech addresses.
 #   position = mean intensity of the speech's statements on the concept (-2 to
@@ -234,72 +229,6 @@ belief_summary <- function(focus_only = FALSE) {
 beliefs       <- belief_summary()
 beliefs_focus <- belief_summary(focus_only = TRUE)
 
-# source_summary(): one row per source type x debate x party.
-#   salience = share of the group's speeches that cite at least one source of
-#   the type (presence, not the number of sources); share_dispute = share of
-#   the type's sources that the speaker disputes.
-source_types <- sort(unique(win_sources$source_type))
-speech_source <- unique(win_sources[, c("speech_id", "source_type")])
-speech_source <- merge(
-  speech_source,
-  win_speeches[, c("speech_id", "window", "party", "speech_focus_climate")],
-  by = "speech_id")
-
-source_summary <- function(focus_only = FALSE) {
-  sp <- win_speeches
-  ss <- speech_source
-  src <- merge(win_sources[, c("speech_id", "source_type", "use")],
-               win_speeches[, c("speech_id", "window", "party",
-                                "speech_focus_climate")], by = "speech_id")
-  if (focus_only) {
-    sp  <- sp[sp$speech_focus_climate %in% 1, ]
-    ss  <- ss[ss$speech_focus_climate %in% 1, ]
-    src <- src[src$speech_focus_climate %in% 1, ]
-  }
-  denom <- as.data.frame(table(window = sp$window, party = sp$party),
-                         responseName = "n_group", stringsAsFactors = FALSE)
-  n_sp <- as.data.frame(table(window = ss$window, party = ss$party,
-                              source_type = factor(ss$source_type, source_types)),
-                        responseName = "n", stringsAsFactors = FALSE)
-  n_src <- as.data.frame(table(window = src$window, party = src$party,
-                               source_type = factor(src$source_type, source_types)),
-                         responseName = "n_sources", stringsAsFactors = FALSE)
-  n_dis <- as.data.frame(table(window = src$window, party = src$party,
-                               source_type = factor(src$source_type, source_types),
-                               dispute = src$use == "dispute"),
-                         responseName = "n_dispute", stringsAsFactors = FALSE)
-  n_dis <- n_dis[n_dis$dispute == "TRUE", setdiff(names(n_dis), "dispute")]
-  out <- Reduce(function(a, b) merge(a, b, all.x = TRUE),
-                list(n_sp, denom, n_src, n_dis))
-  out$n_dispute[is.na(out$n_dispute)] <- 0
-  out$salience <- out$n / out$n_group
-  out$share_dispute <- ifelse(out$n_sources > 0,
-                              out$n_dispute / out$n_sources, NA_real_)
-  out$window <- factor(out$window, levels = windows$window)
-  out <- out[order(out$source_type, out$window, out$party),
-             c("source_type", "window", "party", "n_group", "n", "salience",
-               "n_sources", "share_dispute")]
-  rownames(out) <- NULL
-  out
-}
-sources_by_group       <- source_summary()
-sources_by_group_focus <- source_summary(focus_only = TRUE)
-
-# Science sources by whether they are cited for a mainstream or a dissenting
-# claim: share of each group's speeches citing at least one of each kind.
-sci <- unique(win_sources[win_sources$source_type == "science",
-                          c("speech_id", "consensus")])
-sci <- merge(sci, win_speeches[, c("speech_id", "window", "party")],
-             by = "speech_id")
-science_consensus <- as.data.frame(
-  table(window = sci$window, party = sci$party, consensus = sci$consensus),
-  responseName = "n", stringsAsFactors = FALSE)
-science_consensus <- merge(
-  science_consensus,
-  as.data.frame(table(window = win_speeches$window, party = win_speeches$party),
-                responseName = "n_group", stringsAsFactors = FALSE))
-science_consensus$salience <- science_consensus$n / science_consensus$n_group
-
 # wide(): debate x party columns for one measure, for tables in the manuscript
 wide <- function(d, id, value) {
   col <- paste(d$window, d$party)
@@ -319,7 +248,7 @@ pct  <- function(x) round(100 * x)
 f2   <- function(x) sprintf("%.2f", x)
 f1   <- function(x) sprintf("%.1f", x)
 
-# Inline lookups: concept/source type, debate key (CT, IRA, OBBB), party
+# Inline lookups: concept, debate key (CT, IRA, OBBB), party
 bval <- function(concept, w, p, measure, d = beliefs)
   d[[measure]][d$concept_id == concept & d$window == wkey[[w]] & d$party == p]
 sal <- function(concept, w, p) pct(bval(concept, w, p, "salience"))
@@ -328,16 +257,6 @@ pos <- function(concept, w, p) f2(bval(concept, w, p, "position"))
 dsp <- function(concept, w, p) f2(bval(concept, w, p, "dispersion"))
 hed <- function(concept, w, p) pct(bval(concept, w, p, "hedged"))
 bn  <- function(concept, w, p) bval(concept, w, p, "n")
-ssal <- function(type, w, p) pct(bval(type, w, p, "salience",
-                                      transform(sources_by_group, concept_id = source_type)))
-sdis <- function(type, w, p) pct(bval(type, w, p, "share_dispute",
-                                      transform(sources_by_group, concept_id = source_type)))
-scons <- function(w, p, cons) {
-  x <- science_consensus$salience[science_consensus$window == wkey[[w]] &
-                                    science_consensus$party == p &
-                                    science_consensus$consensus == cons]
-  if (length(x) == 0) 0 else pct(x)
-}
 
 # Statements joined to speech-level debate and party
 stmt <- merge(win_statements[, setdiff(names(win_statements), c("window", "party"))],
@@ -365,10 +284,6 @@ tier_share <- pct(prop.table(table(stmt$tier, factor(paste(stmt$window, stmt$par
 # Share of each group's speeches that address PC1, PC2, or PC3
 sci_talk <- pct(grp_table(win_speeches$speech_id %in%
   speech_concept$speech_id[speech_concept$concept_id %in% c("PC1", "PC2", "PC3")]))
-# Share of each group's speeches that cite at least one source
-any_src  <- pct(grp_table(win_speeches$speech_id %in% win_sources$speech_id))
-pct_any_src <- pct(mean(win_speeches$speech_id %in% win_sources$speech_id))
-pct_dispute <- pct(mean(win_sources$use == "dispute"))
 
 # Concepts addressed by >= 10 speeches in each party, and how many of them the
 # parties take opposite sides on (sign of the mean position)
@@ -393,9 +308,6 @@ names(pct_focus) <- names(wkey)
 bf <- merge(beliefs, beliefs_focus, by = c("concept_id", "window", "party"))
 cor_focus_sal <- f2(cor(bf$salience.x, bf$salience.y))
 cor_focus_pos <- f2(cor(bf$position.x, bf$position.y, use = "complete.obs"))
-sf <- merge(sources_by_group, sources_by_group_focus,
-            by = c("source_type", "window", "party"))
-cor_focus_src <- f2(cor(sf$salience.x, sf$salience.y))
 
 # Table: salience of each concept (% of speeches) by debate and party
 tab_salience <- wide(beliefs, "concept_id", "salience")
@@ -414,23 +326,6 @@ tab_dispersion <- data.frame(ID = rownames(disp),
                              check.names = FALSE)
 names(tab_dispersion)[-1] <- grp_labs
 rownames(tab_dispersion) <- NULL
-
-# Table: share of speeches citing each source type by debate and party
-source_labels <- c(
-  advocacy = "Advocacy groups", business = "Business", congress = "Congress",
-  constituent = "Constituents", courts = "Courts", executive = "Executive branch",
-  expert_generic = "Unnamed experts", govt_analysis = "Government analysis",
-  international = "International bodies", media = "Media",
-  military_security = "Military and security", other = "Other",
-  personal = "Personal experience", public_opinion = "Public opinion",
-  science = "Science", state_local = "State and local government",
-  think_tank = "Think tanks")
-tab_sources <- wide(sources_by_group, "source_type", "salience")
-tab_sources <- tab_sources[order(-rowMeans(tab_sources)), ]
-tab_sources <- data.frame(Source = unname(source_labels[rownames(tab_sources)]),
-                          round(100 * tab_sources), check.names = FALSE)
-names(tab_sources)[-1] <- grp_labs
-rownames(tab_sources) <- NULL
 
 # Figure: mean position on each concept by debate and party; point area is
 # proportional to salience; cells with fewer than 5 speeches are omitted
@@ -739,3 +634,494 @@ vote_defectors <- vote_defectors[order(vote_defectors$window, vote_defectors$bil
                                        vote_defectors$party_caucus,
                                        vote_defectors$theta), ]
 rownames(vote_defectors) <- NULL
+
+# --- Issue definitions ----------------------------------------------------------
+# Issue definitions as weighted bundles of dimensions (Nowlin 2016): a member's
+# (micro) definition is the salience weight on each dimension of climate
+# change; a party's (collective) definition aggregates its members'. An issue
+# definition has two parts: problem dimensions (policy-core concepts: what the
+# problem is, how serious, what acting on it costs or gains) and solution
+# dimensions (secondary concepts: the instruments). Two steps: (1) which
+# dimensions members raise (salience), and (2) what view they take on a
+# dimension they raise (position).
+#
+# Three scopes: the full definition (weights over all problem and solution
+# dimensions), problem dimensions only, and solution dimensions only. Each is
+# run on the grouped dimensions (main) and on the concepts (check).
+dim_map <- c(
+  # Problem dimensions
+  PC1 = "Science and risk", PC2 = "Science and risk", PC3 = "Science and risk",
+  PC4 = "Economic costs", PC12 = "Economic costs",
+  PC5 = "Economic opportunity", PC8 = "Economic opportunity",
+  PC7 = "Energy security", PC9 = "Energy security", PC11 = "Energy security",
+  PC6 = "International action",
+  PC10 = "Obstruction",
+  # Solution dimensions
+  SC1 = "Carbon pricing", SC2 = "Carbon pricing",
+  SC3 = "Regulation and standards", SC6 = "Regulation and standards",
+  SC13 = "Regulation and standards",
+  SC5 = "Clean-energy subsidies",
+  SC7 = "Fossil-fuel expansion",
+  SC8 = "Nuclear energy",
+  SC9 = "Energy R&D",
+  SC10 = "Permitting",
+  SC4 = "International agreements",
+  SC11 = "Adaptation and sinks", SC12 = "Adaptation and sinks")
+problem_dims  <- c("Science and risk", "Economic costs", "Economic opportunity",
+                   "Energy security", "International action", "Obstruction")
+solution_dims <- c("Carbon pricing", "Regulation and standards",
+                   "Clean-energy subsidies", "Fossil-fuel expansion",
+                   "Nuclear energy", "Energy R&D", "Permitting",
+                   "International agreements", "Adaptation and sinks")
+dim_levels <- c(problem_dims, solution_dims)
+pcsc_ids <- concept_ids[substr(concept_ids, 1, 2) %in% c("PC", "SC")]
+stopifnot(setequal(names(dim_map), pcsc_ids),
+          setequal(unique(dim_map), dim_levels))
+
+# Positions are signed so that + = the pro-climate-action side (polarity key
+# above). Dimensions made up only of concepts without a direction (Nuclear
+# energy, Energy R&D, Permitting) use raw agree (+) / disagree (-) instead.
+# PC11 (polarity 0) counts for salience in Energy security but not for its
+# position.
+unit_directional <- function(units, by) {
+  conc <- if (by == "dimension") split(names(dim_map), dim_map)[units] else as.list(units)
+  sapply(conc, function(k) any(polarity[k] != 0))
+}
+
+# All policy-core and secondary statements with member, debate, and party
+def_stmt <- stmt[stmt$concept_id %in% pcsc_ids,
+                 c("speech_id", "bioGuideId", "window", "party", "concept_id",
+                   "intensity")]
+def_stmt$window <- as.character(def_stmt$window)
+def_stmt$dimension <- dim_map[def_stmt$concept_id]
+def_stmt$member <- paste(def_stmt$bioGuideId, def_stmt$window, sep = "\r")
+def_stmt$signed <- def_stmt$intensity * polarity[def_stmt$concept_id]
+def_stmt$signed[polarity[def_stmt$concept_id] == 0] <- NA
+
+# Micro definitions: member x debate x unit (dimension or concept), from the
+# statements on the units in scope.
+#   weight   = share of the member's in-scope statements on the unit (sums to
+#              1 for each member; members with no in-scope statement have no
+#              definition in that scope)
+#   mention  = weight > 0
+#   position = mean signed intensity of the member's statements on the unit
+#              (raw intensity for units without a direction)
+micro_definitions <- function(by, units, stmts = def_stmt) {
+  s <- stmts[stmts[[by]] %in% units, ]
+  s$unit <- factor(s[[by]], levels = units)
+  mem <- unique(s[, c("member", "bioGuideId", "window", "party")])
+  cnt <- as.data.frame(table(member = s$member, unit = s$unit),
+                       responseName = "n", stringsAsFactors = FALSE)
+  cnt <- merge(cnt, mem, by = "member")
+  cnt$n_member <- as.numeric(table(s$member)[cnt$member])
+  cnt$weight <- cnt$n / cnt$n_member
+  cnt$mention <- as.integer(cnt$n > 0)
+  dirn <- unit_directional(units, by)
+  s$pos <- ifelse(dirn[as.character(s$unit)], s$signed, s$intensity)
+  pos <- tapply(s$pos, list(s$member, as.character(s$unit)), mean, na.rm = TRUE)
+  cnt$position <- pos[cbind(cnt$member, cnt$unit)]
+  cnt$position[is.nan(cnt$position)] <- NA
+  cnt$directional <- dirn[cnt$unit]
+  cnt$unit <- factor(cnt$unit, levels = units)
+  cnt$window <- factor(cnt$window, levels = windows$window)
+  cnt[order(cnt$window, cnt$party, cnt$member, cnt$unit), ]
+}
+
+# Collective definitions: party x debate (or all members x debate) means of
+# the member weights, the share of members mentioning each unit, and the mean
+# position among members who mention it.
+collective <- function(m, by_party = TRUE) {
+  g <- if (by_party) list(m$window, m$party, m$unit) else list(m$window, m$unit)
+  key <- do.call(paste, c(lapply(g, as.character), sep = "\r"))
+  out <- data.frame(
+    window    = tapply(as.character(m$window), key, `[`, 1),
+    party     = if (by_party) tapply(m$party, key, `[`, 1) else "All",
+    unit      = tapply(as.character(m$unit), key, `[`, 1),
+    members   = tapply(m$member, key, length),
+    weight    = tapply(m$weight, key, mean),
+    mention   = tapply(m$mention, key, mean),
+    n_mention = tapply(m$mention, key, sum),
+    position  = tapply(m$position, key, mean, na.rm = TRUE),
+    directional = tapply(m$directional, key, `[`, 1),
+    stringsAsFactors = FALSE)
+  out$position[is.nan(out$position)] <- NA
+  out$window <- factor(out$window, levels = windows$window)
+  out$unit <- factor(out$unit, levels = levels(m$unit))
+  out <- out[order(out$window, out$party, out$unit), ]
+  rownames(out) <- NULL
+  out
+}
+
+# Attention overlap: sum over units of min(weight_D, weight_R), the share of
+# attention the two parties give to the same units (0 = nothing in common,
+# 1 = identical definitions).
+overlap <- function(cp) {
+  sapply(windows$window, function(w) {
+    sum(pmin(cp$weight[cp$window == w & cp$party == "D"],
+             cp$weight[cp$window == w & cp$party == "R"]))
+  })
+}
+
+# Bootstrap: members resampled within party x debate. Returns replicate
+# matrices for the party weights and mention shares (rows in the order of
+# collective()), overlap, and any extra statistic of the resampled members.
+boot_definitions <- function(m, B, extra = NULL, seed = 20261208) {
+  set.seed(seed)
+  grp <- unique(m[, c("member", "window", "party")])
+  cells <- split(grp$member, list(grp$window, grp$party), drop = TRUE)
+  rows <- split(seq_len(nrow(m)), m$member)
+  reps <- lapply(seq_len(B), function(b) {
+    draw <- unlist(lapply(cells, function(x) x[sample.int(length(x), replace = TRUE)]),
+                   use.names = FALSE)
+    mb <- m[unlist(rows[draw], use.names = FALSE), ]
+    # repeated draws of a member count as separate members
+    mb$member <- rep(paste0(draw, "#", seq_along(draw)), lengths(rows[draw]))
+    cp <- collective(mb)
+    list(weight = cp$weight, mention = cp$mention, overlap = overlap(cp),
+         extra = if (is.null(extra)) NULL else extra(mb))
+  })
+  list(weight  = sapply(reps, `[[`, "weight"),
+       mention = sapply(reps, `[[`, "mention"),
+       overlap = sapply(reps, `[[`, "overlap"),
+       extra   = if (is.null(extra)) NULL else sapply(reps, `[[`, "extra"))
+}
+ci <- function(x) quantile(x, c(0.025, 0.975), na.rm = TRUE)
+
+# Typology of units in each debate (step 1 + step 2):
+#   one-sided  = fewer than def_min of one party's members mention it
+#   contested  = both parties reach def_min, mean positions of opposite sign
+#   consensus  = both reach def_min, mean positions of the same sign
+#   marginal   = neither party reaches def_min
+def_min <- 0.10
+typology <- function(cp) {
+  out <- do.call(rbind, lapply(windows$window, function(w) {
+    d <- cp[cp$window == w & cp$party == "D", ]
+    r <- cp[cp$window == w & cp$party == "R", ]
+    type <- ifelse(d$mention < def_min & r$mention < def_min, "marginal",
+            ifelse(d$mention < def_min | r$mention < def_min, "one-sided",
+            ifelse(sign(d$position) != sign(r$position), "contested",
+                   "consensus")))
+    data.frame(window = w, unit = d$unit, directional = d$directional,
+               mention_d = d$mention, mention_r = r$mention,
+               position_d = d$position, position_r = r$position,
+               salience_gap = d$mention - r$mention,
+               position_gap = d$position - r$position, type = type,
+               owner = ifelse(type == "one-sided",
+                              ifelse(d$mention >= def_min, "D", "R"), NA),
+               stringsAsFactors = FALSE)
+  }))
+  out$window <- factor(out$window, levels = windows$window)
+  rownames(out) <- NULL
+  out
+}
+
+# issue_definitions(): everything for one scope and unit type.
+issue_definitions <- function(by, units, B) {
+  m  <- micro_definitions(by, units)
+  cp <- collective(m)
+  bt <- boot_definitions(m, B)
+  for (v in c("weight", "mention")) {
+    q <- apply(bt[[v]], 1, ci)
+    cp[[paste0(v, "_lo")]] <- q[1, ]
+    cp[[paste0(v, "_hi")]] <- q[2, ]
+  }
+  gap <- do.call(rbind, lapply(windows$window, function(w) {
+    i_d <- which(cp$window == w & cp$party == "D")
+    i_r <- which(cp$window == w & cp$party == "R")
+    do.call(rbind, lapply(c("weight", "mention"), function(v) {
+      q <- apply(bt[[v]][i_d, , drop = FALSE] - bt[[v]][i_r, , drop = FALSE], 1, ci)
+      data.frame(window = w, unit = cp$unit[i_d], measure = v,
+                 d = cp[[v]][i_d], r = cp[[v]][i_r],
+                 gap = cp[[v]][i_d] - cp[[v]][i_r], lo = q[1, ], hi = q[2, ],
+                 stringsAsFactors = FALSE)
+    }))
+  }))
+  gap$window <- factor(gap$window, levels = windows$window)
+  oq <- apply(bt$overlap, 1, ci)
+  list(micro = m, party = cp, all = collective(m, by_party = FALSE), gap = gap,
+       overlap = data.frame(window = windows$window, overlap = overlap(cp),
+                            lo = oq[1, ], hi = oq[2, ], row.names = NULL),
+       types = typology(cp),
+       members = length(unique(m$member)))
+}
+
+def_full     <- issue_definitions("dimension", dim_levels, B = 1000)
+def_problem  <- issue_definitions("dimension", problem_dims, B = 1000)
+def_solution <- issue_definitions("dimension", solution_dims, B = 1000)
+pc_ids <- pcsc_ids[substr(pcsc_ids, 1, 2) == "PC"]
+sc_ids <- pcsc_ids[substr(pcsc_ids, 1, 2) == "SC"]
+def_full_conc     <- issue_definitions("concept_id", pcsc_ids, B = 500)
+def_problem_conc  <- issue_definitions("concept_id", pc_ids, B = 500)
+def_solution_conc <- issue_definitions("concept_id", sc_ids, B = 500)
+
+# Attention overlap by scope (grouped dimensions and concepts)
+def_overlap <- do.call(rbind, lapply(
+  list(Full = list(def_full, def_full_conc),
+       Problem = list(def_problem, def_problem_conc),
+       Solution = list(def_solution, def_solution_conc)),
+  function(x) data.frame(window = windows$window,
+                         dimensions = x[[1]]$overlap$overlap,
+                         dim_lo = x[[1]]$overlap$lo, dim_hi = x[[1]]$overlap$hi,
+                         concepts = x[[2]]$overlap$overlap,
+                         conc_lo = x[[2]]$overlap$lo, conc_hi = x[[2]]$overlap$hi)))
+def_overlap$scope <- sub("\\..*", "", rownames(def_overlap))
+def_overlap <- def_overlap[, c("scope", setdiff(names(def_overlap), "scope"))]
+rownames(def_overlap) <- NULL
+
+# Balance of the two parts: share of each member's full definition given to
+# solution dimensions, party x debate mean with bootstrap CI.
+solution_share <- function(m) {
+  m <- m[m$unit %in% solution_dims, ]
+  s <- tapply(m$weight, m$member, sum)
+  key <- unique(m[, c("member", "window", "party")])
+  key$share <- as.numeric(s[key$member])
+  tapply(key$share, list(key$window, key$party), mean)
+}
+def_balance <- local({
+  est <- solution_share(def_full$micro)
+  bt <- boot_definitions(def_full$micro, B = 1000,
+                         extra = function(mb) as.vector(solution_share(mb)))
+  q <- apply(bt$extra, 1, ci)
+  data.frame(window = rep(rownames(est), ncol(est)),
+             party = rep(colnames(est), each = nrow(est)),
+             solution_share = as.vector(est), lo = q[1, ], hi = q[2, ],
+             row.names = NULL)
+})
+
+# Beliefs -> definitions (ACF): do the deep-core values a member invokes shape
+# the weight they give each dimension of their full definition, within party
+# and debate? One linear model per unit: weight ~ deep-core values invoked +
+# log(number of statements in the definition) | party x debate, SEs clustered
+# by member.
+#   dcK = 1 if the member's mean position on DC-K is agree. DC2-DC4 are
+#   invoked by both parties (see the polarity key), so invoking them is a
+#   value emphasis, not a side; DC1 and DC5 agree are the limited-government
+#   and Congress-not-agencies positions.
+dc_vals  <- c("DC1", "DC2", "DC3", "DC4", "DC5")
+dc_agree <- mb_concepts[mb_concepts$tier == "dc" & mb_concepts$position > 0, ]
+dc_agree$member <- paste(dc_agree$bioGuideId, dc_agree$window, sep = "\r")
+beliefs_definitions <- function(m) {
+  mem <- unique(m[, c("member", "bioGuideId", "window", "party", "n_member")])
+  for (k in dc_vals)
+    mem[[tolower(k)]] <- as.integer(mem$member %in% dc_agree$member[dc_agree$concept_id == k])
+  mem$log_n <- log(mem$n_member)
+  mem$party_window <- paste(mem$party, mem$window)
+  f <- as.formula(paste("weight ~", paste(tolower(dc_vals), collapse = " + "),
+                        "+ log_n | party_window"))
+  out <- do.call(rbind, lapply(levels(m$unit), function(u) {
+    d <- merge(mem, m[m$unit == u, c("member", "weight")], by = "member")
+    fit <- fixest::feols(f, data = d, cluster = ~bioGuideId)
+    data.frame(unit = u, term = toupper(names(coef(fit))),
+               estimate = coef(fit), se = fixest::se(fit),
+               p = fixest::pvalue(fit), n = nobs(fit),
+               row.names = NULL, stringsAsFactors = FALSE)
+  }))
+  attr(out, "dc_counts") <- sapply(tolower(dc_vals), function(k)
+    tapply(mem[[k]], mem$party, sum))
+  out
+}
+def_beliefs      <- beliefs_definitions(def_full$micro)
+def_beliefs_conc <- beliefs_definitions(def_full_conc$micro)
+
+# Robustness: speeches whose main subject is climate or energy. Full
+# definitions rebuilt from those speeches only (no bootstrap).
+focus_ids <- win_speeches$speech_id[win_speeches$speech_focus_climate %in% 1]
+def_focus <- local({
+  m  <- micro_definitions("dimension", dim_levels,
+                          stmts = def_stmt[def_stmt$speech_id %in% focus_ids, ])
+  cp <- collective(m)
+  full <- def_full$party
+  key <- function(d) paste(d$window, d$party, d$unit)
+  list(members = length(unique(m$member)),
+       overlap = overlap(cp),
+       solution_share = solution_share(m),
+       cor_weight = cor(full$weight, cp$weight[match(key(full), key(cp))]),
+       types_same = mean(typology(cp)$type == def_full$types$type, na.rm = TRUE))
+})
+
+# Table: the dimensions and the concepts in each
+tab_dimensions <- data.frame(
+  Part = c(rep("Problem", length(problem_dims)), rep("Solution", length(solution_dims))),
+  Dimension = dim_levels,
+  Concepts = sapply(dim_levels, function(d)
+    paste(names(dim_map)[dim_map == d], collapse = ", ")),
+  row.names = NULL)
+
+# Table: deep core values and the weight members give each dimension
+# (coefficients from beliefs_definitions(); ** p < .01, * p < .05)
+stars <- function(p) ifelse(p < .01, "**", ifelse(p < .05, "*", ""))
+tab_def_beliefs <- local({
+  b <- def_beliefs[def_beliefs$term %in% dc_vals, ]
+  cell <- paste0(sprintf("%.2f", b$estimate), stars(b$p))
+  m <- tapply(cell, list(factor(b$unit, dim_levels), factor(b$term, dc_vals)), `[`, 1)
+  data.frame(Dimension = rownames(m), m, check.names = FALSE, row.names = NULL)
+})
+n_def_beliefs <- unique(def_beliefs$n)
+dc_counts <- attr(def_beliefs, "dc_counts")
+n_def_tests <- sum(def_beliefs$term %in% dc_vals)
+n_def_sig   <- sum(def_beliefs$term %in% dc_vals & def_beliefs$p < .05)
+
+# Inline values for the issue-definition results. w = debate key (CT, IRA,
+# OBBB), p = party, d = dimension name.
+dget <- function(d, w, p, v, x = def_full)
+  x$party[[v]][x$party$unit == d & x$party$window == wkey[[w]] & x$party$party == p]
+dw  <- function(d, w, p, x = def_full) f2(dget(d, w, p, "weight", x))
+dm  <- function(d, w, p, x = def_full) pct(dget(d, w, p, "mention", x))
+dp  <- function(d, w, p, x = def_full) f1(dget(d, w, p, "position", x))
+ov  <- function(scope, w, v = "dimensions")
+  f2(def_overlap[[v]][def_overlap$scope == scope & def_overlap$window == wkey[[w]]])
+sol <- function(w, p, v = "solution_share")
+  f2(def_balance[[v]][def_balance$window == wkey[[w]] & def_balance$party == p])
+dtype <- function(d, w)
+  def_full$types$type[def_full$types$unit == d & def_full$types$window == wkey[[w]]]
+type_n <- table(def_full$types$window, factor(def_full$types$type,
+  c("contested", "consensus", "one-sided", "marginal")))
+dc_coef <- function(d, k) {
+  b <- def_beliefs[def_beliefs$unit == d & def_beliefs$term == k, ]
+  f2(b$estimate)
+}
+dc_se <- function(d, k) f2(def_beliefs$se[def_beliefs$unit == d & def_beliefs$term == k])
+n_full_members <- def_full$members
+
+# --- Figures: issue definitions --------------------------------------------------
+dim_short <- c(
+  "Science and risk" = "Science", "Economic costs" = "Costs",
+  "Economic opportunity" = "Opportunity", "Energy security" = "Security",
+  "International action" = "Intl. action", "Obstruction" = "Obstruction",
+  "Carbon pricing" = "Pricing", "Regulation and standards" = "Regulation",
+  "Clean-energy subsidies" = "Subsidies", "Fossil-fuel expansion" = "Fossil",
+  "Nuclear energy" = "Nuclear", "Energy R&D" = "R&D", "Permitting" = "Permitting",
+  "International agreements" = "Agreements", "Adaptation and sinks" = "Adaptation")
+party_cols <- c(D = "#2166ac", R = "#b2182b")
+party_pch  <- c(D = 16, R = 17)
+
+# Figure: the parties' issue definitions. Mean member weight on each problem
+# and solution dimension by debate and party, with 95% bootstrap intervals.
+plot_definitions <- function() {
+  cp <- def_full$party
+  y <- rev(seq_along(dim_levels))
+  op <- par(mfrow = c(1, 3), mar = c(4, 0.5, 2, 0.5), oma = c(2, 11, 0, 0),
+            family = "serif")
+  on.exit(par(op))
+  xmax <- max(cp$weight_hi)
+  for (w in windows$window) {
+    plot(NA, xlim = c(0, xmax), ylim = c(0.5, length(y) + 0.5), yaxt = "n",
+         xlab = "Mean weight", ylab = "", main = w, bty = "l")
+    abline(h = y, col = "grey92")
+    abline(h = length(solution_dims) + 0.5, col = "grey50")
+    if (w == windows$window[1]) {
+      axis(2, at = y, labels = dim_levels, las = 1, cex.axis = 0.85)
+      mtext(c("Problem", "Solution"), side = 2, line = 10, cex = 0.75,
+            font = 3, at = c(mean(y[seq_along(problem_dims)]),
+                             mean(y[-seq_along(problem_dims)])))
+    }
+    for (p in c("D", "R")) {
+      d <- cp[cp$window == w & cp$party == p, ]
+      yy <- y[match(d$unit, dim_levels)] + ifelse(p == "D", 0.15, -0.15)
+      segments(d$weight_lo, yy, d$weight_hi, yy, col = adjustcolor(party_cols[[p]], 0.6))
+      points(d$weight, yy, pch = party_pch[[p]], col = party_cols[[p]], cex = 0.9)
+    }
+  }
+  par(fig = c(0, 1, 0, 1), oma = c(0, 0, 0, 0), mar = c(0, 0, 0, 0), new = TRUE)
+  plot.new()
+  legend("bottom", legend = c("Democrats", "Republicans"), pch = party_pch,
+         col = party_cols, bty = "n", cex = 0.9, horiz = TRUE)
+}
+
+# Figure: (a) share of each party's definitions given to solution dimensions;
+# (b) attention overlap between the parties for the full definition and its
+# problem and solution parts. 95% bootstrap intervals.
+plot_definition_balance <- function() {
+  op <- par(mfrow = c(1, 2), mar = c(4, 4.5, 2.5, 1), family = "serif")
+  on.exit(par(op))
+  x <- seq_along(windows$window)
+  plot(NA, xlim = c(0.6, 3.4), ylim = c(0, 0.8), xaxt = "n", bty = "l",
+       xlab = "", ylab = "Share of definition on solution dimensions",
+       main = "(a) Solution dimensions")
+  axis(1, at = x, labels = windows$window)
+  for (p in c("D", "R")) {
+    d <- def_balance[def_balance$party == p, ]
+    d <- d[match(windows$window, d$window), ]
+    xx <- x + ifelse(p == "D", -0.08, 0.08)
+    segments(xx, d$lo, xx, d$hi, col = adjustcolor(party_cols[[p]], 0.6))
+    lines(xx, d$solution_share, col = party_cols[[p]])
+    points(xx, d$solution_share, pch = party_pch[[p]], col = party_cols[[p]])
+  }
+  legend("topleft", legend = c("Democrats", "Republicans"), pch = party_pch,
+         col = party_cols, bty = "n", cex = 0.85)
+  scopes <- c("Full", "Problem", "Solution")
+  sc_pch <- c(Full = 15, Problem = 1, Solution = 2)
+  sc_off <- c(Full = 0, Problem = -0.1, Solution = 0.1)
+  plot(NA, xlim = c(0.6, 3.4), ylim = c(0, 1), xaxt = "n", bty = "l",
+       xlab = "", ylab = "Attention overlap", main = "(b) Overlap between parties")
+  axis(1, at = x, labels = windows$window)
+  for (s in scopes) {
+    d <- def_overlap[def_overlap$scope == s, ]
+    d <- d[match(windows$window, d$window), ]
+    xx <- x + sc_off[[s]]
+    segments(xx, d$dim_lo, xx, d$dim_hi, col = "grey50")
+    lines(xx, d$dimensions, lty = match(s, scopes))
+    points(xx, d$dimensions, pch = sc_pch[[s]])
+  }
+  legend("topleft", legend = c("Full definition", "Problem dimensions",
+                               "Solution dimensions"),
+         pch = sc_pch, lty = 1:3, bty = "n", cex = 0.85)
+}
+
+# Figure: typology of dimensions. Difference between the parties in the share
+# of members raising each dimension (step 1) against the difference in their
+# mean positions (step 2), by debate. Dimensions that one party never raised
+# have no position gap and are omitted.
+# spread_labels(): label heights for points at (x, y), pushed apart
+# vertically where labels to the right of nearby points would overlap.
+spread_labels <- function(x, y, dx = 0.45, dy = 0.22, iter = 100) {
+  ly <- y
+  for (k in seq_len(iter)) {
+    moved <- FALSE
+    for (i in seq_along(ly)) for (j in seq_along(ly)) {
+      if (i < j && abs(x[i] - x[j]) < dx && abs(ly[i] - ly[j]) < dy) {
+        up <- if (ly[i] == ly[j]) i < j else ly[i] > ly[j]
+        shift <- (dy - abs(ly[i] - ly[j])) / 2 + 0.005
+        ly[i] <- ly[i] + if (up) shift else -shift
+        ly[j] <- ly[j] + if (up) -shift else shift
+        moved <- TRUE
+      }
+    }
+    if (!moved) break
+  }
+  ly
+}
+
+plot_typology <- function() {
+  t <- def_full$types
+  t <- t[!is.na(t$position_gap), ]
+  type_pch <- c(contested = 16, consensus = 17, "one-sided" = 15, marginal = 1)
+  type_col <- function(d) ifelse(d$type == "one-sided",
+                                 party_cols[ifelse(is.na(d$owner), "D", d$owner)],
+                                 ifelse(d$type == "marginal", "grey60", "black"))
+  op <- par(mfrow = c(1, 3), mar = c(4, 1, 2, 0.5), oma = c(2.5, 3.5, 0, 0),
+            family = "serif")
+  on.exit(par(op))
+  ylim <- range(c(t$position_gap, 0)) + c(-0.3, 0.3)
+  for (w in windows$window) {
+    d <- t[t$window == w, ]
+    plot(NA, xlim = c(-1, 1), ylim = ylim, bty = "l", main = w,
+         xlab = "Salience gap (D - R)", ylab = "",
+         yaxt = if (w == windows$window[1]) "s" else "n")
+    abline(h = 0, v = 0, col = "grey70", lty = 2)
+    points(d$salience_gap, d$position_gap, pch = type_pch[d$type], col = type_col(d))
+    ly <- spread_labels(d$salience_gap, d$position_gap)
+    segments(d$salience_gap, d$position_gap, d$salience_gap + 0.03, ly,
+             col = ifelse(abs(ly - d$position_gap) > 0.05, "grey70", NA))
+    text(d$salience_gap + 0.03, ly, dim_short[as.character(d$unit)],
+         pos = 4, offset = 0.2, cex = 0.65, col = "grey25", xpd = NA)
+  }
+  mtext("Position gap (D - R)", side = 2, outer = TRUE, line = 2, cex = 0.8)
+  par(fig = c(0, 1, 0, 1), oma = c(0, 0, 0, 0), mar = c(0, 0, 0, 0), new = TRUE)
+  plot.new()
+  legend("bottom", legend = c("Contested", "Consensus", "One-sided (D)",
+                              "One-sided (R)", "Marginal"),
+         pch = c(16, 17, 15, 15, 1),
+         col = c("black", "black", party_cols[["D"]], party_cols[["R"]], "grey60"),
+         bty = "n", cex = 0.85, horiz = TRUE)
+}

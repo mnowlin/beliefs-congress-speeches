@@ -1,17 +1,21 @@
 # Belief Systems and Climate Change Discourse in the US Congress
 
-Manuscript and reproducible analysis examining whether belief systems can be
-measured from floor speeches in the US Congress. The paper uses speeches from
-three climate and energy debates (cap-and-trade, the Inflation Reduction Act,
-and the One Big Beautiful Bill Act) to ask:
+Manuscript and reproducible analysis of issue definitions and belief systems
+in floor speeches from three climate and energy debates in the US Congress
+(cap-and-trade, the Inflation Reduction Act, and the One Big Beautiful Bill
+Act). Following Nowlin (2016, *Policy Studies Journal*), an issue definition is
+the weight an actor places on each dimension of an issue plus the position
+taken on it. Problem dimensions come from policy core beliefs and solution
+dimensions from secondary beliefs (Advocacy Coalition Framework). The paper
+asks:
 
-- **RQ1:** Can beliefs be measured as probability distributions using
-  congressional floor speeches? Beliefs span the deep core (also measured by
-  DW-NOMINATE), the policy core (beliefs about climate change), and secondary
-  beliefs (policy instruments and specific legislation).
-- **RQ2:** What information sources did members cite in these speeches?
-- **RQ3:** Which beliefs and information sources were salient in each of the
-  three periods, and how can the periods be compared?
+- Do members of the two parties emphasize the same dimensions of climate
+  change, and does this differ for problem and solution dimensions?
+- On dimensions both parties emphasize, do they take opposing positions?
+- Are the deep core values members express associated with the weight they
+  place on each dimension?
+
+Information sources were also coded but are left for a separate paper.
 
 ## Layout
 
@@ -24,7 +28,7 @@ LOG.md                               Running session log (newest entry first)
 renv.lock, renv/, .Rprofile          renv project library (R package versions)
 codebook/
   codebook-v0.5.md                   Coding scheme for beliefs (concepts, intensity, hedging)
-                                       and information sources (RQ2)
+                                       and information sources (not analyzed in this paper)
   prompt_v0.5.txt                    Final LLM coding prompt, built from codebook sections 3-6 by
                                        scripts/build_prompt.R (the re-pilot's draft prompt is in
                                        output/pilot/v0.5/)
@@ -32,9 +36,12 @@ scripts/
   analysis.R                         Sourced by the qmd: loads the speech corpora,
                                        DW-NOMINATE scores, and the coded data, and builds
                                        the objects used in tables, figures, and inline R
-                                       (incl. the belief and source summaries by debate
-                                       and party, the Results tables and figure, and
-                                       helpers for inline values)
+                                       (incl. the issue-definition measures, bootstrap,
+                                       typology, deep core models, figures, and helpers
+                                       for inline values; also the parked beliefs-votes
+                                       analysis, not used in the manuscript)
+  votes_merge.R                      Builds output/votes/headline_votes.csv: member votes on
+                                       the 11 headline climate roll calls (parked analysis)
   export-cited-refs.R                Pre-render step: trims the master .bib to cited keys
   pilot_sample.R                     Draws the 150-speech stratified pilot sample
                                        (seed 20260928) -> output/pilot/pilot_sample.csv
@@ -58,7 +65,8 @@ output/coding/                       Full coding run (codebook v0.5): samples an
                                        json_recode1/ = first validation run), check results, the three
                                        data files (llm_statements/sources/speeches.csv), and review/
                                        (cases set aside for review after coding)
-data/                                Speech corpora and DW-NOMINATE (NOT in git -- see below)
+output/votes/                        Member x headline roll-call votes (parked analysis)
+data/                                Speech corpora, DW-NOMINATE, climate bill votes (NOT in git)
 literature/                          Background literature (NOT in git -- local only)
 ```
 
@@ -98,6 +106,9 @@ Each folder has its own `README.md` documenting how it was built.
   matched to every speech (`{captrade,ira}_speech_nominate.csv`, joined to
   `index.csv` on `speech_id`). `add_nominate.R` expects the two corpora to be
   sibling folders.
+- `data/climate-bills/` — copied from the climate-bills corpus
+  (`03-data/climate-bills`; see its README): climate bills, roll calls, and
+  member votes. Used only by the parked beliefs-votes analysis.
 
 ## Related project
 
@@ -120,3 +131,7 @@ Findings from this paper are fed back to that wiki as sources.
 - `LOG.md` records what changed and why for each work session; add a new
   entry at the top rather than editing manuscript prose notes into commit
   messages.
+- OneDrive can create conflict copies of render folders (e.g.,
+  `execute-results 2`, `figure-html (date)`) during a render. Delete them;
+  if Quarto then fails with a missing-file error, delete `.quarto/` and
+  re-render.
